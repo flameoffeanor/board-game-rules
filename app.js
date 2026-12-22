@@ -4,7 +4,7 @@
 import * as pdfjs from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs';
 pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const CFG = window.BGR_CONFIG || {};
 const DRIVE = 'https://www.googleapis.com/drive/v3/';
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -515,6 +515,7 @@ async function openViewer(g, f) {
   $('#v-pages').innerHTML = ''; $('#v-search').hidden = true; $('#v-q').value = ''; $('#v-hits').textContent = ''; $('#v-note').hidden = true;
   pushLayer('viewer');
   const gen = ++V.gen;
+  $('#viewer').classList.remove('bare');
   V.file = f; V.zoom = 1; V.text = []; V.hits = []; V.cur = -1; V.q = '';
   const load = $('#v-load'); load.hidden = false; $('#v-bar').style.width = '0'; $('#v-load-t').textContent = 'Açılıyor…';
   const offline = S.dl.has(f.id);
@@ -662,15 +663,66 @@ $('#v-page').onclick = () => {
   const n = parseInt(prompt(`Sayfaya git (1–${V.doc.numPages})`, currentPage()), 10);
   if (n >= 1 && n <= V.doc.numPages) scrollToPage(n, false);
 };
-async function zoom(k) {
+// Yakınlaştırma: (cx, cy) kutu içindeki nokta; o nokta parmağın/imlecin altında kalır.
+async function zoom(k, cx, cy) {
   if (!V.doc) return;
-  const n = currentPage();
-  V.zoom = Math.max(0.5, Math.min(4, V.zoom * k));
-  await layout(); scrollToPage(n, false);
+  const box = $('#v-pages');
+  const z = Math.max(0.5, Math.min(4, V.zoom * k)); if (z === V.zoom) return;
+  if (cx == null) { cx = box.clientWidth / 2; cy = box.clientHeight / 2; }
+  const rx = (box.scrollLeft + cx) / box.scrollWidth, ry = (box.scrollTop + cy) / box.scrollHeight;
+  V.zoom = z;
+  await layout();
+  box.scrollLeft = rx * box.scrollWidth - cx; box.scrollTop = ry * box.scrollHeight - cy;
   const q = $('#v-q').value; if (q) searchPdf(q);
 }
 $('#v-zin').onclick = () => zoom(1.25);
 $('#v-zout').onclick = () => zoom(0.8);
+
+// İki parmakla yakınlaştırma uygulamanın kendisinde: tarayıcı bütün sayfayı büyütmez, barlar yerinde kalır.
+// Tek dokunuş barları gizler / geri getirir.
+(() => {
+  const box = $('#v-pages'), pts = new Map();
+  let pinch = null, tap = null;
+  const dist = () => { const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  box.addEventListener('pointerdown', (e) => {
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1 && e.pointerType !== 'mouse') tap = { x: e.clientX, y: e.clientY, t: Date.now() };
+    if (pts.size === 2) {
+      tap = null;
+      const [a, b] = [...pts.values()], r = box.getBoundingClientRect();
+      pinch = { d0: dist(), k: 1, cx: (a.x + b.x) / 2 - r.left, cy: (a.y + b.y) / 2 - r.top };
+      box.style.transformOrigin = `${pinch.cx}px ${pinch.cy}px`;
+    }
+  });
+  box.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10) tap = null;
+    if (pinch && pts.size === 2) {
+      pinch.k = Math.max(0.5 / V.zoom, Math.min(4 / V.zoom, dist() / pinch.d0));
+      box.style.transform = `scale(${pinch.k})`;
+    }
+  });
+  const end = (e) => {
+    if (!pts.delete(e.pointerId)) return;
+    if (pinch && pts.size < 2) {
+      const p = pinch; pinch = null;
+      box.style.transform = '';
+      if (Math.abs(p.k - 1) > 0.03) zoom(p.k, p.cx, p.cy);
+    }
+    if (tap && e.type === 'pointerup' && pts.size === 0 && Date.now() - tap.t < 350) $('#viewer').classList.toggle('bare');
+    if (pts.size === 0) tap = null;
+  };
+  box.addEventListener('pointerup', end);
+  box.addEventListener('pointercancel', end);
+  // PC: Ctrl+tekerlek ve touchpad sıkıştırma
+  box.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    const r = box.getBoundingClientRect();
+    zoom(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+})();
 document.addEventListener('keydown', (e) => {
   if ($('#viewer').hidden) return;
   if ((e.ctrlKey || e.metaKey) && e.key === 'f') { e.preventDefault(); $('#v-search').hidden = false; $('#v-q').focus(); $('#v-q').select(); }

@@ -241,3 +241,10 @@ mark { background: color-mix(in srgb, var(--accent) 35%, transparent); color: in
 .sync-dot.ok { background: #5bd07a; }
 .sync-dot.bad { background: #ff8a65; }
 .open-g { display: block; width: 100%; text-align: left; }
+
+/* Görüntüleyici: yakınlaştırmayı uygulama yapar (tarayıcı sayfayı büyütmez); dokununca barlar gizlenir */
+.viewer { touch-action: pan-x pan-y; overflow: hidden; }
+.v-bar, .v-search, .v-note, .v-foot { position: relative; z-index: 2; }
+.v-pages { position: relative; z-index: 1; }
+.viewer.bare .v-bar, .viewer.bare .v-search, .viewer.bare .v-note, .viewer.bare .v-foot { display: none; }
+.viewer.bare .v-pages { padding-top: calc(env(safe-area-inset-top) + 10px); }
