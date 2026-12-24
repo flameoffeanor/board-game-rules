@@ -181,8 +181,9 @@ mark { background: color-mix(in srgb, var(--accent) 35%, transparent); color: in
 .v-search input { flex: 1; min-width: 0; height: 40px; border-radius: 10px; border: 1px solid #3a3733; background: #0d0d0c; color: #fff; padding: 0 12px; font: 16px var(--font); outline: 0; }
 .v-search input:focus { border-color: var(--accent); }
 #v-hits { font-size: 13px; color: #a39d93; min-width: 52px; text-align: center; font-variant-numeric: tabular-nums; }
-.v-pages { flex: 1; overflow: auto; overflow-x: auto; padding: 14px 10px 30px; display: flex; flex-direction: column; align-items: center; gap: 12px; -webkit-overflow-scrolling: touch; }
-.page { position: relative; background: #fff; box-shadow: 0 4px 24px rgba(0,0,0,.5); flex: none; }
+.v-pages { flex: 1; overflow-x: auto; overflow-y: scroll; padding: 14px 10px 30px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; -webkit-overflow-scrolling: touch; }
+.row { display: flex; margin: 0 auto; flex: none; box-shadow: 0 4px 24px rgba(0,0,0,.5); }
+.page { position: relative; overflow: hidden; background: #fff; flex: none; }
 .page canvas { display: block; width: 100%; height: 100%; }
 .textLayer { position: absolute; inset: 0; overflow: hidden; line-height: 1; opacity: 1; }
 .textLayer span, .textLayer br { color: transparent; position: absolute; white-space: pre; transform-origin: 0 0; cursor: text; }
@@ -244,7 +245,32 @@ mark { background: color-mix(in srgb, var(--accent) 35%, transparent); color: in
 
 /* Görüntüleyici: yakınlaştırmayı uygulama yapar (tarayıcı sayfayı büyütmez); dokununca barlar gizlenir */
 .viewer { touch-action: pan-x pan-y; overflow: hidden; }
-.v-bar, .v-search, .v-note, .v-foot { position: relative; z-index: 2; }
+.v-bar, .v-view, .v-search, .v-note, .v-foot { position: relative; z-index: 2; }
 .v-pages { position: relative; z-index: 1; }
-.viewer.bare .v-bar, .viewer.bare .v-search, .viewer.bare .v-note, .viewer.bare .v-foot { display: none; }
+.viewer.bare .v-bar, .viewer.bare .v-view, .viewer.bare .v-search, .viewer.bare .v-note, .viewer.bare .v-foot { display: none; }
 .viewer.bare .v-pages { padding-top: calc(env(safe-area-inset-top) + 10px); }
+
+/* Sayfa görünümü ve düzenleyici */
+.v-view { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 10px; background: #181715; border-bottom: 1px solid #2c2a27; }
+.viewer .seg { display: inline-flex; align-items: center; gap: 2px; background: #2c2a27; border-radius: 10px; padding: 3px; font-size: 13px; color: #cfc9bf; }
+.viewer .seg span { padding: 0 8px; color: #a39d93; }
+.viewer .seg button { min-height: 36px; min-width: 36px; padding: 0 12px; border-radius: 8px; font-weight: 600; }
+.viewer .seg button.on { background: #ff6a3d; color: #1a0d07; }
+.viewer .pill { background: #2c2a27; color: #f3f0ea; min-height: 40px; }
+.v-edit { position: absolute; inset: 0; z-index: 5; background: #0d0d0c; display: flex; flex-direction: column; }
+.v-edit .v-foot { justify-content: space-between; padding: 8px 14px calc(env(safe-area-inset-bottom) + 8px); }
+.e-tabs { margin: 0 auto; transform: translateX(-20px); }
+.e-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 30px; }
+.e-hint { margin: 0 auto 10px; max-width: 70ch; color: #cfc9bf; font-size: 14px; }
+.e-body .row-btns { justify-content: center; margin: 0 0 12px; }
+.e-page { margin: 0 auto 26px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.e-th { position: relative; background: #fff; }
+.e-th canvas, .e-piece canvas { display: block; width: 100%; height: 100%; }
+.e-cut { position: absolute; top: 0; bottom: 0; width: 36px; margin-left: -18px; touch-action: none; cursor: ew-resize; }
+.e-cut::before { content: ''; position: absolute; left: 16px; top: 0; bottom: 0; width: 4px; background: #ff6a3d; }
+.e-cut::after { content: ''; position: absolute; left: 7px; top: 50%; width: 22px; height: 22px; margin-top: -11px; border-radius: 50%; background: #ff6a3d; }
+.e-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.e-piece { position: relative; height: 210px; max-width: 100%; background: #fff; opacity: .55; }
+.e-piece.num { opacity: 1; }
+.e-piece b { position: absolute; left: 6px; top: 6px; min-width: 34px; height: 34px; padding: 0 8px; border-radius: 17px; display: grid; place-items: center; background: #ff6a3d; color: #1a0d07; font: 800 18px var(--font-d); }
+@media (min-width: 820px) { .e-piece { height: 280px; } }

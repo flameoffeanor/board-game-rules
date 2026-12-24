@@ -37,6 +37,9 @@ izinli adreslerine bunu ekle.
 - **İndir** PDF'i cihaza kaydeder, internetsiz açılır. **Sil** yalnız cihazdaki kopyayı siler, Drive'a dokunmaz.
 - PDF içinde arama: büyüteç (PC'de Ctrl+F). Metni olmayan (taranmış) PDF'te uygulama uyarır;
   PDF programında OCR'dan geçirip aynı adla kaydedince arama açılır.
+- Kitap simgesi: sayfaları **tek** ya da **yan yana** göster. Sırası karışık basılmış PDF'lerde **Sayfaları düzenle**:
+  1. **Böl**: sayfanın kaç parça olduğunu seç; çizgiyi sürükle ya da dokunup kaldır.
+  2. **Sırala**: parçalara okuma sırasıyla dokun → **Kaydet**. PDF değişmez, düzen diğer cihaza da geçer.
 - Sayfa numarasına dokunup sayfaya atlanır. Son kaldığın sayfa diğer cihaza da geçer.
 
 ## Güncellemeler

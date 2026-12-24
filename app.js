@@ -4,7 +4,7 @@
 import * as pdfjs from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs';
 pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 const CFG = window.BGR_CONFIG || {};
 const DRIVE = 'https://www.googleapis.com/drive/v3/';
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -360,7 +360,7 @@ $('#settings').addEventListener('click', settingsSheet);
    ========================================================= */
 const layers = []; // açık katmanlar: 'sheet' | 'viewer' — telefonun geri tuşu en üsttekini kapatır
 function pushLayer(name) { if (layers[layers.length - 1] === name) return; layers.push(name); history.pushState({ layer: name }, ''); }
-window.addEventListener('popstate', () => { const top = layers.pop(); if (top === 'viewer') closeViewer(); else if (top === 'sheet') closeSheet(); });
+window.addEventListener('popstate', () => { const top = layers.pop(); if (top === 'edit') closeEdit(); else if (top === 'viewer') closeViewer(); else if (top === 'sheet') closeSheet(); });
 const back = () => history.back();
 
 function showSheet(html) {
@@ -505,7 +505,7 @@ function settingsSheet() {
 /* =========================================================
    PDF görüntüleyici (PDF.js) — içinde arama, kalınan sayfa
    ========================================================= */
-const V = { doc: null, task: null, file: null, zoom: 1, pages: [], text: [], hits: [], cur: -1, io: null, gen: 0 };
+const V = { doc: null, task: null, file: null, zoom: 1, pages: [], text: [], hits: [], cur: -1, io: null, gen: 0, lay: 0, size: [], units: [], view: null };
 async function openViewer(g, f) {
   touch('recent', g.ad, {});
   const [t, ek] = splitType(f.tur);
@@ -516,6 +516,7 @@ async function openViewer(g, f) {
   pushLayer('viewer');
   const gen = ++V.gen;
   $('#viewer').classList.remove('bare');
+  V.view = viewOf(f.id); V.size = []; V.units = []; V.pages = []; $('#v-view').hidden = true;
   V.file = f; V.zoom = 1; V.text = []; V.hits = []; V.cur = -1; V.q = '';
   const load = $('#v-load'); load.hidden = false; $('#v-bar').style.width = '0'; $('#v-load-t').textContent = 'Açılıyor…';
   const offline = S.dl.has(f.id);
@@ -542,7 +543,7 @@ async function openViewer(g, f) {
   load.hidden = true;
   await layout();
   const last = S.sync.pages[f.id]?.p;
-  if (last > 1 && last <= V.doc.numPages) { scrollToPage(last, false); toast(`${last}. sayfada kalmıştın`, 'Başa dön', () => scrollToPage(1, true)); }
+  if (last > 1 && last <= V.units.length) { scrollToPage(last, false); toast(`${last}. sayfada kalmıştın`, 'Başa dön', () => scrollToPage(1, true)); }
   checkText(gen);
 }
 // Metin katmanı yoksa uyar: arama çalışmaz.
@@ -555,38 +556,97 @@ async function checkText(gen) {
 }
 async function pageText(i) {
   if (V.text[i] == null) {
-    const tc = await (await V.doc.getPage(i)).getTextContent();
-    V.text[i] = tc.items.map((it) => it.str);
+    const p = await V.doc.getPage(i), tc = await p.getTextContent(), vp = p.getViewport({ scale: 1 });
+    // x: yazının sayfadaki yatay yeri (0–1); bölünmüş sayfada hangi parçada olduğunu bulmak için.
+    V.text[i] = tc.items.filter((it) => it.str != null).map((it) => ({ s: it.str, x: vp.convertToViewportPoint(it.transform[4] + (it.width || 0) / 2, it.transform[5])[0] / vp.width }));
   }
-  return V.text[i].join(' ');
+  return V.text[i].map((t) => t.s).join(' ');
 }
+
+/* Görünüm: { m: 1 tek | 2 yan yana, s: 0 kapak tek (2-3, 4-5) | 1 baştan ikili (1-2, 3-4), o: özel sayfa düzeni }
+   o = okuma sırasıyla [[PDF sayfası, sol, sağ], …] (sol/sağ 0–1). Yoksa PDF'in kendi sırası.
+   Senkronda "pages" içinde "v:<dosyaId>" anahtarıyla durur (Apps Script değişmeden taşısın diye). */
+const viewKey = (id) => 'v:' + id;
+function viewOf(id) { const v = S.sync.pages[viewKey(id)] || {}; return { m: v.m === 2 ? 2 : 1, s: v.s ? 1 : 0, o: Array.isArray(v.o) && v.o.length ? v.o : null }; }
+async function setView(ch) {
+  if (!V.doc) return;
+  const u = V.units[currentPage() - 1];
+  V.view = { ...V.view, ...ch };
+  touch('pages', viewKey(V.file.id), V.view);
+  await relayout(u);
+}
+// Yeniden diz, okunan yerde kal.
+async function relayout(u) {
+  await layout();
+  if (!V.doc) return;
+  const mid = u ? (u.a + u.b) / 2 : 0;
+  let i = u ? V.units.findIndex((x) => x.p === u.p && x.a <= mid && mid < x.b) : 0;
+  if (i < 0) i = V.units.findIndex((x) => x.p === u.p);
+  scrollToPage(Math.max(0, i) + 1, false);
+  onScroll();
+  const q = $('#v-q').value; if (q) searchPdf(q);
+}
+async function pageSize(p) {
+  if (!V.size[p]) { const v = (await V.doc.getPage(p)).getViewport({ scale: 1 }); V.size[p] = { w: v.width, h: v.height }; }
+  return V.size[p];
+}
+const allSizes = () => Promise.all(Array.from({ length: V.doc.numPages }, (_, i) => pageSize(i + 1)));
+const aspect = (u) => { const z = V.size[u.p] || V.size[1]; return z.w * (u.b - u.a) / z.h; };
+const WIDE = 1.25; // bundan geniş sayfa zaten çift sayfadır, yan yana görünümde tek başına durur
+
 async function layout() {
-  const box = $('#v-pages'); box.innerHTML = ''; V.pages = [];
+  const box = $('#v-pages'), tok = ++V.lay, doc = V.doc, { m, s, o } = V.view, N = doc.numPages;
+  let units = (o || []).filter(([p]) => p >= 1 && p <= N).map(([p, a, b]) => ({ p, a, b }));
+  if (!units.length) units = Array.from({ length: N }, (_, i) => ({ p: i + 1, a: 0, b: 1 }));
+  // Tek görünümde ölçüler ilk sayfadan tahmin edilir, çizilince düzelir (çok sayfalı PDF hızlı açılsın).
+  if (m === 2 || o) await allSizes(); else await pageSize(1);
+  if (tok !== V.lay || doc !== V.doc) return;
+  const rows = [];
+  if (m === 1) units.forEach((_, i) => rows.push([i]));
+  else {
+    let open = null;
+    units.forEach((u, i) => {
+      if (aspect(u) > WIDE) { rows.push([i]); open = null; }
+      else if (i === 0 && !s) rows.push([i]);
+      else if (open) { open.push(i); open = null; }
+      else rows.push(open = [i]);
+    });
+  }
   V.io?.disconnect();
-  V.W = Math.min(box.clientWidth - 28, 1000);
-  const base = (await V.doc.getPage(1)).getViewport({ scale: 1 });
-  const scale = (V.W / base.width) * V.zoom;
-  for (let i = 1; i <= V.doc.numPages; i++) {
-    // Sayfa ölçüleri ilk sayfadan tahmin edilir, çizilince gerçeğiyle düzeltilir (çok sayfalı PDF hızlı açılsın).
-    const el = document.createElement('div'); el.className = 'page'; el.dataset.n = i;
-    el.style.width = base.width * scale + 'px'; el.style.height = base.height * scale + 'px';
-    box.appendChild(el); V.pages.push({ el, done: false });
+  box.innerHTML = ''; V.pages = []; V.units = units;
+  V.W = Math.min(box.clientWidth - 28, m === 2 ? 1800 : 1000);
+  const W = V.W * V.zoom;
+  for (const r of rows) {
+    const row = document.createElement('div'); row.className = 'row';
+    const sum = r.reduce((t, i) => t + aspect(units[i]), 0);
+    const w = m === 2 && r.length === 1 && sum <= WIDE ? W / 2 : W;
+    r.forEach((i) => {
+      const el = document.createElement('div'); el.className = 'page'; el.dataset.n = i + 1;
+      const pw = w * aspect(units[i]) / sum;
+      el.style.width = pw + 'px'; el.style.height = w / sum + 'px';
+      row.appendChild(el); V.pages.push({ el, done: false, w: pw, u: units[i], row: r });
+    });
+    box.appendChild(row);
   }
   V.io = new IntersectionObserver((ents) => ents.forEach((e) => e.isIntersecting && draw(+e.target.dataset.n)), { root: box, rootMargin: '800px 0px' });
   V.pages.forEach((x) => V.io.observe(x.el));
   box.onscroll = onScroll;
+  viewBar();
   onScroll();
 }
 let pageT;
+// Ekrandaki (yan yanaysa soldaki) sayfanın sırası.
 function currentPage() {
-  const box = $('#v-pages'); const mid = box.scrollTop + box.clientHeight / 3; let n = 1;
-  for (const x of V.pages) { if (x.el.offsetTop <= mid) n = +x.el.dataset.n; else break; }
+  const box = $('#v-pages'); if (box.scrollTop < 10) return 1;
+  const mid = box.scrollTop + box.clientHeight / 3; let n = 1;
+  for (const x of V.pages) { if (x.el.offsetTop <= mid) n = x.row[0] + 1; else break; }
   return n;
 }
 function onScroll() {
   if (!V.doc) return;
-  const n = currentPage();
-  $('#v-page').textContent = `${n} / ${V.doc.numPages}`;
+  if (!V.pages.length) return;
+  const n = currentPage(), r = V.pages[n - 1].row;
+  $('#v-page').textContent = `${r.map((i) => i + 1).join('-')} / ${V.units.length}`;
   clearTimeout(pageT);
   pageT = setTimeout(() => { if (V.file && S.sync.pages[V.file.id]?.p !== n) touch('pages', V.file.id, { p: n }); }, 1200);
 }
@@ -596,18 +656,20 @@ function scrollToPage(n, smooth) {
 }
 async function draw(n) {
   const x = V.pages[n - 1]; if (!x || x.done) return; x.done = true;
-  const gen = V.gen;
-  const p = await V.doc.getPage(n);
+  const gen = V.gen, { p: pn, a, b } = x.u;
+  const p = await V.doc.getPage(pn);
   if (gen !== V.gen) return;
   const vp0 = p.getViewport({ scale: 1 });
-  const vp = p.getViewport({ scale: (V.W / vp0.width) * V.zoom });
-  x.el.style.width = vp.width + 'px'; x.el.style.height = vp.height + 'px';
+  V.size[pn] = { w: vp0.width, h: vp0.height };
+  const full = x.w / (b - a), scale = full / vp0.width, w = x.w, h = vp0.height * scale; // full: sayfanın bölünmemiş genişliği
+  const vp = p.getViewport({ scale }), crop = p.getViewport({ scale, offsetX: -a * full });
+  x.el.style.width = w + 'px'; x.el.style.height = h + 'px';
   const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-  const c = document.createElement('canvas'); c.width = Math.floor(vp.width * dpr); c.height = Math.floor(vp.height * dpr);
+  const c = document.createElement('canvas'); c.width = Math.floor(w * dpr); c.height = Math.floor(h * dpr);
   x.el.appendChild(c);
-  await p.render({ canvasContext: c.getContext('2d'), viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null }).promise;
+  await p.render({ canvasContext: c.getContext('2d'), viewport: crop, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null }).promise;
   if (gen !== V.gen) return;
-  const tl = document.createElement('div'); tl.className = 'textLayer'; tl.style.setProperty('--scale-factor', vp.scale); x.el.appendChild(tl);
+  const tl = document.createElement('div'); tl.className = 'textLayer'; tl.style.setProperty('--scale-factor', vp.scale); tl.style.left = -a * full + 'px'; tl.style.right = 'auto'; x.el.appendChild(tl);
   await new pdfjs.TextLayer({ textContentSource: await p.getTextContent(), container: tl, viewport: vp }).render();
   x.spans = [...tl.querySelectorAll('span')].filter((s) => !s.querySelector('span'));
   mark();
@@ -616,11 +678,13 @@ async function searchPdf(q) {
   const gen = V.gen, f = fold(q);
   V.hits = []; V.cur = -1; V.q = f;
   if (f.length >= 2) {
-    for (let i = 1; i <= V.doc.numPages; i++) {
-      await pageText(i);
-      if (gen !== V.gen || fold($('#v-q').value) !== f) return;
-      let n = 0;
-      V.text[i].forEach((s) => { if (fold(s).includes(f)) V.hits.push({ page: i, n: n++ }); });
+    const units = V.units;
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i];
+      await pageText(u.p);
+      if (gen !== V.gen || units !== V.units || fold($('#v-q').value) !== f) return;
+      let n = 0; // sayfadaki kaçıncı eşleşme; parçaya yalnız kendi sınırındakiler yazılır
+      V.text[u.p].forEach((t) => { if (!fold(t.s).includes(f)) return; const k = n++; if ((t.x >= u.a || u.a === 0) && (t.x < u.b || u.b === 1)) V.hits.push({ page: i + 1, n: k }); });
     }
   }
   $('#v-hits').textContent = f.length < 2 ? '' : V.hits.length ? `0 / ${V.hits.length}` : 'Yok';
@@ -642,7 +706,11 @@ async function go(i) {
   const h = V.hits[V.cur];
   await draw(h.page); mark();
   const x = V.pages[h.page - 1], s = pageMatches(x)[h.n], box = $('#v-pages');
-  box.scrollTo({ top: x.el.offsetTop + (s ? s.offsetTop : 0) - box.clientHeight / 3, behavior: 'smooth' });
+  const br = box.getBoundingClientRect(), r = (s || x.el).getBoundingClientRect();
+  box.scrollTo({
+    top: box.scrollTop + r.top - br.top - box.clientHeight / 3,
+    left: r.left < br.left || r.right > br.right ? box.scrollLeft + r.left - br.left - 40 : box.scrollLeft, behavior: 'smooth',
+  });
   $('#v-hits').textContent = `${V.cur + 1} / ${V.hits.length}`;
 }
 function closeViewer() {
@@ -656,12 +724,31 @@ $('#v-q').addEventListener('input', (e) => { clearTimeout(sT); sT = setTimeout((
 $('#v-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(V.cur + (e.shiftKey ? -1 : 1)); } });
 $('#v-next').onclick = () => go(V.cur + 1);
 $('#v-prev').onclick = () => go(V.cur - 1);
+$('#v-view-btn').onclick = () => { const b = $('#v-view'); b.hidden = !b.hidden; };
+$('#v-view').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.m) setView({ m: +b.dataset.m });
+  else if (b.dataset.s) setView({ s: +b.dataset.s });
+  else openEdit();
+};
+function viewBar() {
+  const v = V.view;
+  $('#v-view').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.m ? +b.dataset.m === v.m : b.dataset.s ? +b.dataset.s === v.s : !!v.o));
+  $('#v-pair').hidden = v.m !== 2;
+}
+// Telefon yan çevrilince / pencere genişliği değişince yeniden diz.
+let rzT, rzW = innerWidth;
+window.addEventListener('resize', () => {
+  if (Math.abs(innerWidth - rzW) < 40) return;
+  const u = V.units[V.doc && V.pages.length ? currentPage() - 1 : -1];
+  clearTimeout(rzT); rzT = setTimeout(() => { rzW = innerWidth; if (V.doc) relayout(u); }, 150);
+});
 $('#v-search-btn').onclick = () => { const s = $('#v-search'); s.hidden = !s.hidden; if (!s.hidden) $('#v-q').focus(); };
 $('#v-back').onclick = back;
 $('#v-page').onclick = () => {
   if (!V.doc) return;
-  const n = parseInt(prompt(`Sayfaya git (1–${V.doc.numPages})`, currentPage()), 10);
-  if (n >= 1 && n <= V.doc.numPages) scrollToPage(n, false);
+  const n = parseInt(prompt(`Sayfaya git (1–${V.units.length})`, currentPage()), 10);
+  if (n >= 1 && n <= V.units.length) scrollToPage(n, false);
 };
 // Yakınlaştırma: (cx, cy) kutu içindeki nokta; o nokta parmağın/imlecin altında kalır.
 async function zoom(k, cx, cy) {
@@ -724,8 +811,129 @@ $('#v-zout').onclick = () => zoom(0.8);
   }, { passive: false });
 })();
 document.addEventListener('keydown', (e) => {
-  if ($('#viewer').hidden) return;
+  if ($('#viewer').hidden || !$('#v-edit').hidden) return;
   if ((e.ctrlKey || e.metaKey) && e.key === 'f') { e.preventDefault(); $('#v-search').hidden = false; $('#v-q').focus(); $('#v-q').select(); }
+});
+
+/* =========================================================
+   Sayfa düzenleyici: sayfayı parçalara böl, parçaları okuma sırasına diz.
+   PDF'e dokunmaz; yalnız gösterim sırası kaydedilir (V.view.o).
+   ========================================================= */
+let E = null; // { cuts: {sayfa: [0.33, 0.66]}, order: [parça anahtarı], touched, tab, th: {sayfa: tuval sözü}, io }
+const r3 = (n) => Math.round(n * 1000) / 1000;
+const keyOf = (u) => u.p + ':' + u.a;
+function piecesOf(p) { const c = [0, ...(E.cuts[p] || []), 1]; return c.slice(1).map((b, i) => ({ p, a: c[i], b })); }
+const allPieces = () => Array.from({ length: V.doc.numPages }, (_, i) => piecesOf(i + 1)).flat();
+async function openEdit() {
+  if (!V.doc) return;
+  const gen = V.gen; await allSizes(); if (gen !== V.gen || E) return;
+  E = { cuts: {}, order: [], touched: false, tab: 1, th: {}, io: null };
+  if (V.view.o) {
+    for (const [p, a] of V.view.o) if (a > 0) (E.cuts[p] ||= []).push(a);
+    Object.values(E.cuts).forEach((c) => c.sort((x, y) => x - y));
+    E.order = V.view.o.map(([p, a, b]) => keyOf({ p, a, b }));
+    E.touched = E.order.join() !== allPieces().map(keyOf).join();
+  }
+  $('#v-edit').hidden = false; pushLayer('edit'); drawEdit();
+}
+function closeEdit() { E?.io?.disconnect(); E = null; $('#v-edit').hidden = true; $('#e-body').innerHTML = ''; }
+// Sayfanın küçük resmi; aynı tuvalden parçalar kesilir.
+function thumb(p) {
+  return E.th[p] ||= (async () => {
+    const pg = await V.doc.getPage(p), v = pg.getViewport({ scale: 1 });
+    const vp = pg.getViewport({ scale: Math.min(900, 480 * Math.max(1, v.width / v.height)) / v.width });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    return c;
+  })();
+}
+async function paint(cv) {
+  const p = +cv.dataset.p, a = +cv.dataset.a, b = +cv.dataset.b, e = E;
+  try {
+    const src = await thumb(p); if (e !== E) return;
+    const x = Math.round(src.width * a), w = Math.max(1, Math.round(src.width * (b - a)));
+    cv.width = w; cv.height = src.height; cv.getContext('2d').drawImage(src, x, 0, w, src.height, 0, 0, w, src.height); cv.dataset.ok = 1;
+  } catch (err) { console.warn('thumb', err); }
+}
+function drawEdit() {
+  const body = $('#e-body'), N = V.doc.numPages, top = body.scrollTop;
+  $('#v-edit').querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('on', +b.dataset.tab === E.tab));
+  const wide = Array.from({ length: N }, (_, i) => i + 1).filter((p) => V.size[p].w / V.size[p].h > WIDE);
+  if (E.tab === 1) {
+    body.innerHTML = `<p class="e-hint">Yan yana basılmış sayfanın kaç parça olduğunu seç. Turuncu çizgiyi sürükleyerek kaydır, dokunarak kaldır (iki sayfaya yayılan çizim bölünmesin).</p>
+      ${wide.length > 1 ? `<div class="row-btns"><button class="pill" data-all="2">Yatay sayfaların hepsini 2'ye böl</button></div>` : ''}
+      ${V.size.slice(1).map((z, i) => { const p = i + 1, k = piecesOf(p).length; return `<div class="e-page" data-p="${p}">
+        <div class="e-th" style="aspect-ratio:${z.w}/${z.h};width:min(100%, ${Math.round(420 * Math.max(.6, z.w / z.h))}px)"><canvas data-p="${p}" data-a="0" data-b="1"></canvas>
+        ${(E.cuts[p] || []).map((c, n) => `<i class="e-cut" data-c="${n}" style="left:${c * 100}%"></i>`).join('')}</div>
+        <div class="seg"><span>Parça</span>${[1, 2, 3, 4, 5, 6].map((n) => `<button data-k="${n}" class="${n === k ? 'on' : ''}">${n}</button>`).join('')}</div></div>`; }).join('')}`;
+  } else {
+    const all = allPieces(), num = E.touched ? Object.fromEntries(E.order.map((k, i) => [k, i + 1])) : Object.fromEntries(all.map((u, i) => [keyOf(u), i + 1]));
+    const book = all.length > 2 && all.length === 2 * N;
+    body.innerHTML = `<p class="e-hint">${E.touched ? 'Sıradaki sayfaya dokun. Numaralı sayfaya dokunursan numarası silinir. Dokunmadıkların sona eklenir.' : 'Sıra böyle doğruysa dokunma, Kaydet\'e bas. Değilse sayfalara okuma sırasıyla dokun; ilk dokunduğun 1 olur.'}</p>
+      <div class="row-btns">${E.touched ? '<button class="pill" data-clear>Baştan başla</button>' : ''}${book ? '<button class="pill" data-book>Kitapçık baskı sırası</button>' : ''}</div>
+      <div class="e-grid">${all.map((u) => { const k = keyOf(u); return `<button class="e-piece ${num[k] ? 'num' : ''}" data-key="${k}" style="aspect-ratio:${aspect(u).toFixed(3)}"><canvas data-p="${u.p}" data-a="${u.a}" data-b="${u.b}"></canvas>${num[k] ? `<b>${num[k]}</b>` : ''}</button>`; }).join('')}</div>`;
+  }
+  body.scrollTop = top;
+  E.io?.disconnect();
+  E.io = new IntersectionObserver((es, io) => es.forEach((e) => { if (e.isIntersecting) { io.unobserve(e.target); paint(e.target); } }), { root: body, rootMargin: '400px 0px' });
+  body.querySelectorAll('canvas').forEach((c) => E.io.observe(c));
+}
+function setCuts(p, c) {
+  const old = piecesOf(p).map(keyOf);
+  if (c.length) E.cuts[p] = c; else delete E.cuts[p];
+  // Çizgi yalnız kaydıysa parçalar sıradaki yerini korusun.
+  const nw = piecesOf(p).map(keyOf);
+  if (nw.length === old.length) E.order = E.order.map((k) => { const i = old.indexOf(k); return i < 0 ? k : nw[i]; });
+  const live = new Set(allPieces().map(keyOf)); E.order = E.order.filter((k) => live.has(k));
+  if (!E.order.length) E.touched = false;
+}
+const equalCuts = (k) => Array.from({ length: k - 1 }, (_, i) => r3((i + 1) / k));
+$('#v-edit').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b || !E) return;
+  const d = b.dataset;
+  if (d.tab) { E.tab = +d.tab; $('#e-body').scrollTop = 0; drawEdit(); }
+  else if (d.k) { setCuts(+b.closest('.e-page').dataset.p, equalCuts(+d.k)); drawEdit(); }
+  else if (d.all) { V.size.forEach((z, p) => { if (z && z.w / z.h > WIDE) setCuts(p, equalCuts(2)); }); drawEdit(); }
+  else if (d.key) {
+    if (!E.touched) { E.touched = true; E.order = []; }
+    const i = E.order.indexOf(d.key); if (i < 0) E.order.push(d.key); else E.order.splice(i, 1);
+    if (!E.order.length) E.touched = false;
+    // Resimleri yeniden çizmeden yalnız numaraları güncelle.
+    const cv = new Map([...$('#e-body').querySelectorAll('.e-piece')].map((x) => [x.dataset.key, x.querySelector('canvas')]));
+    drawEdit();
+    $('#e-body').querySelectorAll('.e-piece').forEach((x) => { const o = cv.get(x.dataset.key), n = x.querySelector('canvas'); if (o && o.dataset.ok) { E.io.unobserve(n); n.replaceWith(o); } });
+  } else if ('clear' in d) { E.touched = false; E.order = []; drawEdit(); }
+  else if ('book' in d) {
+    // Ortadan zımbalı kitapçık: her yüzde [son, ilk], sonra [ikinci, sondan ikinci]…
+    const n = V.doc.numPages * 2, at = [];
+    for (let i = 0; i < V.doc.numPages; i++) { const [l, r] = piecesOf(i + 1).map(keyOf), lo = i, hi = n - 1 - i; if (i % 2) { at[lo] = l; at[hi] = r; } else { at[hi] = l; at[lo] = r; } }
+    E.touched = true; E.order = at; drawEdit();
+  }
+});
+$('#e-back').onclick = back;
+function finishEdit(o) { back(); setView({ o }).then(() => scrollToPage(1, false)); }
+$('#e-reset').onclick = () => { finishEdit(null); toast('PDF\'in kendi sırası'); };
+$('#e-save').onclick = () => {
+  const all = allPieces(), by = Object.fromEntries(all.map((u) => [keyOf(u), u]));
+  const seen = new Set(E.touched ? E.order : []);
+  const out = [...(E.touched ? E.order.map((k) => by[k]) : []), ...all.filter((u) => !seen.has(keyOf(u)))];
+  const plain = out.length === V.doc.numPages && out.every((u, i) => u.p === i + 1);
+  finishEdit(plain ? null : out.map((u) => [u.p, u.a, u.b]));
+  toast('Sayfa düzeni kaydedildi');
+};
+// Kesme çizgisi: sürükle = kaydır, dokun = kaldır.
+$('#e-body').addEventListener('pointerdown', (e) => {
+  const ln = e.target.closest('.e-cut'); if (!ln) return;
+  e.preventDefault(); ln.setPointerCapture(e.pointerId);
+  const r = ln.parentElement.getBoundingClientRect(), p = +ln.closest('.e-page').dataset.p, i = +ln.dataset.c, c = [...E.cuts[p]], x0 = e.clientX;
+  let moved = false;
+  ln.onpointermove = (m) => {
+    if (!moved && Math.abs(m.clientX - x0) < 5) return; moved = true;
+    c[i] = r3(Math.max((c[i - 1] || 0) + .05, Math.min((c[i + 1] || 1) - .05, (m.clientX - r.left) / r.width)));
+    ln.style.left = c[i] * 100 + '%';
+  };
+  ln.onpointercancel = () => { ln.onpointermove = null; if (E) drawEdit(); };
+  ln.onpointerup = () => { ln.onpointermove = null; if (!E) return; if (!moved) c.splice(i, 1); setCuts(p, c); drawEdit(); };
 });
 
 /* =========================================================
@@ -745,7 +953,7 @@ async function loadDemo() {
   await new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'onizleme/demo.js'; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
   return (window.DEMO || []).map((g) => ({
     ad: g.ad, diller: g.diller,
-    files: g.dosyalar.filter((d) => d.dil).map((d) => ({ id: btoa(unescape(encodeURIComponent(d.yol))).replace(/[^A-Za-z0-9]/g, '').slice(-40), name: d.ad, tur: d.tur, dil: d.dil, size: Math.round(d.mb * 1048576), src: g.ad.startsWith('Witchstone') ? 'onizleme/ornek/ornek2.pdf' : 'onizleme/ornek/ornek1.pdf' })),
+    files: g.dosyalar.filter((d) => d.dil).map((d) => ({ id: btoa(unescape(encodeURIComponent(d.yol))).replace(/[^A-Za-z0-9]/g, '').slice(-40), name: d.ad, tur: d.tur, dil: d.dil, size: Math.round(d.mb * 1048576), src: 'onizleme/ornek/' + (g.ad.startsWith('Witchstone') ? 'ornek2' : g.ad.startsWith('7 Wonders') ? '7w' : /Kitapçık/.test(d.ad) ? 'kitapcik' : 'ornek1') + '.pdf' })),
     extras: g.dosyalar.filter((d) => !d.dil).map((d) => ({ id: d.yol, name: d.ad, label: d.tur, link: '#' })),
   }));
 }

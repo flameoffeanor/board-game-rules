@@ -56,8 +56,14 @@
   <header class="v-bar">
     <button class="icon-btn" id="v-back" aria-label="Geri"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <div class="v-title"><b id="v-game"></b><span id="v-file"></span></div>
+    <button class="icon-btn" id="v-view-btn" aria-label="Sayfa görünümü" title="Sayfa görünümü"><svg viewBox="0 0 24 24"><path d="M12 6v14M12 6c-2-1.5-5-2-9-2v14c4 0 7 .5 9 2 2-1.5 5-2 9-2V4c-4 0-7 .5-9 2z"/></svg></button>
     <button class="icon-btn" id="v-search-btn" aria-label="PDF içinde ara"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
   </header>
+  <div class="v-view" id="v-view" hidden>
+    <div class="seg"><button data-m="1">Tek</button><button data-m="2">Yan yana</button></div>
+    <div class="seg" id="v-pair"><button data-s="0">2-3, 4-5</button><button data-s="1">1-2, 3-4</button></div>
+    <div class="seg"><button id="v-edit-btn">Sayfaları düzenle</button></div>
+  </div>
   <div class="v-search" id="v-search" hidden>
     <input id="v-q" type="search" placeholder="Bu PDF'te ara" autocomplete="off" enterkeyhint="search">
     <span id="v-hits"></span>
@@ -72,6 +78,14 @@
     <button id="v-page" class="v-page">1 / 1</button>
     <button class="icon-btn sm" id="v-zin" aria-label="Yakınlaştır"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
   </footer>
+  <div class="v-edit" id="v-edit" hidden>
+    <header class="v-bar">
+      <button class="icon-btn" id="e-back" aria-label="Vazgeç"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <div class="seg e-tabs"><button data-tab="1">1. Böl</button><button data-tab="2">2. Sırala</button></div>
+    </header>
+    <div class="e-body" id="e-body"></div>
+    <footer class="v-foot"><button class="pill" id="e-reset">Orijinale dön</button><button class="big-btn" id="e-save">Kaydet</button></footer>
+  </div>
 </section>
 
 <div class="toast" id="toast"><span id="toast-t"></span><button id="toast-b" hidden></button></div>
