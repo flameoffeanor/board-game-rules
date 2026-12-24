@@ -4,7 +4,7 @@
 import * as pdfjs from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs';
 pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const CFG = window.BGR_CONFIG || {};
 const DRIVE = 'https://www.googleapis.com/drive/v3/';
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -563,11 +563,11 @@ async function pageText(i) {
   return V.text[i].map((t) => t.s).join(' ');
 }
 
-/* Görünüm: { m: 1 tek | 2 yan yana, s: 0 kapak tek (2-3, 4-5) | 1 baştan ikili (1-2, 3-4), o: özel sayfa düzeni }
+/* Görünüm: { m: 1 tek | 2 yan yana | 3 seçtiklerim (j: sağındakiyle yan yana duran parçalar, "sayfa:sol"), s: 0 kapak tek (2-3, 4-5) | 1 baştan ikili (1-2, 3-4), o: özel sayfa düzeni }
    o = okuma sırasıyla [[PDF sayfası, sol, sağ], …] (sol/sağ 0–1). Yoksa PDF'in kendi sırası.
    Senkronda "pages" içinde "v:<dosyaId>" anahtarıyla durur (Apps Script değişmeden taşısın diye). */
 const viewKey = (id) => 'v:' + id;
-function viewOf(id) { const v = S.sync.pages[viewKey(id)] || {}; return { m: v.m === 2 ? 2 : 1, s: v.s ? 1 : 0, o: Array.isArray(v.o) && v.o.length ? v.o : null }; }
+function viewOf(id) { const v = S.sync.pages[viewKey(id)] || {}; return { m: v.m === 2 || v.m === 3 ? v.m : 1, s: v.s ? 1 : 0, j: Array.isArray(v.j) ? v.j : [], o: Array.isArray(v.o) && v.o.length ? v.o : null }; }
 async function setView(ch) {
   if (!V.doc) return;
   const u = V.units[currentPage() - 1];
@@ -595,14 +595,15 @@ const aspect = (u) => { const z = V.size[u.p] || V.size[1]; return z.w * (u.b - 
 const WIDE = 1.25; // bundan geniş sayfa zaten çift sayfadır, yan yana görünümde tek başına durur
 
 async function layout() {
-  const box = $('#v-pages'), tok = ++V.lay, doc = V.doc, { m, s, o } = V.view, N = doc.numPages;
+  const box = $('#v-pages'), tok = ++V.lay, doc = V.doc, { m, s, o, j } = V.view, N = doc.numPages;
   let units = (o || []).filter(([p]) => p >= 1 && p <= N).map(([p, a, b]) => ({ p, a, b }));
   if (!units.length) units = Array.from({ length: N }, (_, i) => ({ p: i + 1, a: 0, b: 1 }));
   // Tek görünümde ölçüler ilk sayfadan tahmin edilir, çizilince düzelir (çok sayfalı PDF hızlı açılsın).
-  if (m === 2 || o) await allSizes(); else await pageSize(1);
+  if (m !== 1 || o) await allSizes(); else await pageSize(1);
   if (tok !== V.lay || doc !== V.doc) return;
   const rows = [];
   if (m === 1) units.forEach((_, i) => rows.push([i]));
+  else if (m === 3) units.forEach((_, i) => { if (i && j.includes(keyOf(units[i - 1]))) rows.at(-1).push(i); else rows.push([i]); });
   else {
     let open = null;
     units.forEach((u, i) => {
@@ -614,12 +615,12 @@ async function layout() {
   }
   V.io?.disconnect();
   box.innerHTML = ''; V.pages = []; V.units = units;
-  V.W = Math.min(box.clientWidth - 28, m === 2 ? 1800 : 1000);
+  V.W = Math.min(box.clientWidth - 28, m === 1 ? 1000 : 1800);
   const W = V.W * V.zoom;
   for (const r of rows) {
     const row = document.createElement('div'); row.className = 'row';
     const sum = r.reduce((t, i) => t + aspect(units[i]), 0);
-    const w = m === 2 && r.length === 1 && sum <= WIDE ? W / 2 : W;
+    const w = r.length > 1 || m === 1 ? W : m === 3 ? Math.min(V.W, 1000) * V.zoom : sum <= WIDE ? W / 2 : W;
     r.forEach((i) => {
       const el = document.createElement('div'); el.className = 'page'; el.dataset.n = i + 1;
       const pw = w * aspect(units[i]) / sum;
@@ -727,7 +728,8 @@ $('#v-prev').onclick = () => go(V.cur - 1);
 $('#v-view-btn').onclick = () => { const b = $('#v-view'); b.hidden = !b.hidden; };
 $('#v-view').onclick = (e) => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.m) setView({ m: +b.dataset.m });
+  if (b.dataset.m === '3' && !V.view.j.length) openEdit(3);
+  else if (b.dataset.m) setView({ m: +b.dataset.m });
   else if (b.dataset.s) setView({ s: +b.dataset.s });
   else openEdit();
 };
@@ -819,15 +821,15 @@ document.addEventListener('keydown', (e) => {
    Sayfa düzenleyici: sayfayı parçalara böl, parçaları okuma sırasına diz.
    PDF'e dokunmaz; yalnız gösterim sırası kaydedilir (V.view.o).
    ========================================================= */
-let E = null; // { cuts: {sayfa: [0.33, 0.66]}, order: [parça anahtarı], touched, tab, th: {sayfa: tuval sözü}, io }
+let E = null; // { join: sağındakiyle birleşen parçalar, cuts: {sayfa: [0.33, 0.66]}, order: [parça anahtarı], touched, tab, th: {sayfa: tuval sözü}, io }
 const r3 = (n) => Math.round(n * 1000) / 1000;
 const keyOf = (u) => u.p + ':' + u.a;
 function piecesOf(p) { const c = [0, ...(E.cuts[p] || []), 1]; return c.slice(1).map((b, i) => ({ p, a: c[i], b })); }
 const allPieces = () => Array.from({ length: V.doc.numPages }, (_, i) => piecesOf(i + 1)).flat();
-async function openEdit() {
+async function openEdit(tab = 1) {
   if (!V.doc) return;
   const gen = V.gen; await allSizes(); if (gen !== V.gen || E) return;
-  E = { cuts: {}, order: [], touched: false, tab: 1, th: {}, io: null };
+  E = { cuts: {}, order: [], touched: false, tab, join: new Set(V.view.j), th: {}, io: null };
   if (V.view.o) {
     for (const [p, a] of V.view.o) if (a > 0) (E.cuts[p] ||= []).push(a);
     Object.values(E.cuts).forEach((c) => c.sort((x, y) => x - y));
@@ -857,6 +859,7 @@ async function paint(cv) {
 }
 function drawEdit() {
   const body = $('#e-body'), N = V.doc.numPages, top = body.scrollTop;
+  const cvKey = (c) => [c.dataset.p, c.dataset.a, c.dataset.b].join(), had = new Map([...body.querySelectorAll('canvas[data-ok]')].map((c) => [cvKey(c), c]));
   $('#v-edit').querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('on', +b.dataset.tab === E.tab));
   const wide = Array.from({ length: N }, (_, i) => i + 1).filter((p) => V.size[p].w / V.size[p].h > WIDE);
   if (E.tab === 1) {
@@ -866,6 +869,12 @@ function drawEdit() {
         <div class="e-th" style="aspect-ratio:${z.w}/${z.h};width:min(100%, ${Math.round(420 * Math.max(.6, z.w / z.h))}px)"><canvas data-p="${p}" data-a="0" data-b="1"></canvas>
         ${(E.cuts[p] || []).map((c, n) => `<i class="e-cut" data-c="${n}" style="left:${c * 100}%"></i>`).join('')}</div>
         <div class="seg"><span>Parça</span>${[1, 2, 3, 4, 5, 6].map((n) => `<button data-k="${n}" class="${n === k ? 'on' : ''}">${n}</button>`).join('')}</div></div>`; }).join('')}`;
+  } else if (E.tab === 3) {
+    const us = ordered(), groups = [];
+    us.forEach((u, i) => { if (i && E.join.has(keyOf(us[i - 1]))) groups.at(-1).push(i); else groups.push([i]); });
+    body.innerHTML = `<p class="e-hint">Yan yana durmasını istediğin iki sayfanın arasındaki + düğmesine dokun. Ayırmak için aradaki × düğmesine dokun. Diğerleri tek kalır.</p>
+      <div class="row-btns">${E.join.size ? '<button class="pill" data-split>Hepsini ayır</button>' : ''}</div>
+      <div class="e-grid">${groups.map((g) => { const sum = g.reduce((t, i) => t + aspect(us[i]), 0), last = g.at(-1); return `<div class="e-grp ${g.length > 1 ? 'on' : ''}" style="--a:${sum.toFixed(3)}">${g.map((i, n) => `<div class="e-piece num" style="flex:${(aspect(us[i]) * 100).toFixed(1)} 1 0;aspect-ratio:${aspect(us[i]).toFixed(3)}"><canvas data-p="${us[i].p}" data-a="${us[i].a}" data-b="${us[i].b}"></canvas><b>${i + 1}</b>${n < g.length - 1 ? `<button class="e-x" data-join="${keyOf(us[i])}" aria-label="${i + 1} ve ${i + 2} ayrılsın">×</button>` : ''}</div>`).join('')}</div>${last < us.length - 1 ? `<button class="e-plus" data-join="${keyOf(us[last])}" aria-label="${last + 1} ve ${last + 2} yan yana olsun">+</button>` : ''}`; }).join('')}</div>`;
   } else {
     const all = allPieces(), num = E.touched ? Object.fromEntries(E.order.map((k, i) => [k, i + 1])) : Object.fromEntries(all.map((u, i) => [keyOf(u), i + 1]));
     const book = all.length > 2 && all.length === 2 * N;
@@ -876,7 +885,8 @@ function drawEdit() {
   body.scrollTop = top;
   E.io?.disconnect();
   E.io = new IntersectionObserver((es, io) => es.forEach((e) => { if (e.isIntersecting) { io.unobserve(e.target); paint(e.target); } }), { root: body, rootMargin: '400px 0px' });
-  body.querySelectorAll('canvas').forEach((c) => E.io.observe(c));
+  // Hazır küçük resimleri yeniden kullan, dokundukça titremesin.
+  body.querySelectorAll('canvas').forEach((c) => { const o = had.get(cvKey(c)); if (o) c.replaceWith(o); else E.io.observe(c); });
 }
 function setCuts(p, c) {
   const old = piecesOf(p).map(keyOf);
@@ -884,7 +894,8 @@ function setCuts(p, c) {
   // Çizgi yalnız kaydıysa parçalar sıradaki yerini korusun.
   const nw = piecesOf(p).map(keyOf);
   if (nw.length === old.length) E.order = E.order.map((k) => { const i = old.indexOf(k); return i < 0 ? k : nw[i]; });
-  const live = new Set(allPieces().map(keyOf)); E.order = E.order.filter((k) => live.has(k));
+  if (nw.length === old.length) E.join = new Set([...E.join].map((k) => { const i = old.indexOf(k); return i < 0 ? k : nw[i]; }));
+  const live = new Set(allPieces().map(keyOf)); E.order = E.order.filter((k) => live.has(k)); E.join.forEach((k) => live.has(k) || E.join.delete(k));
   if (!E.order.length) E.touched = false;
 }
 const equalCuts = (k) => Array.from({ length: k - 1 }, (_, i) => r3((i + 1) / k));
@@ -894,14 +905,13 @@ $('#v-edit').addEventListener('click', (e) => {
   if (d.tab) { E.tab = +d.tab; $('#e-body').scrollTop = 0; drawEdit(); }
   else if (d.k) { setCuts(+b.closest('.e-page').dataset.p, equalCuts(+d.k)); drawEdit(); }
   else if (d.all) { V.size.forEach((z, p) => { if (z && z.w / z.h > WIDE) setCuts(p, equalCuts(2)); }); drawEdit(); }
+  else if (d.join) { if (!E.join.delete(d.join)) E.join.add(d.join); drawEdit(); }
+  else if ('split' in d) { E.join.clear(); drawEdit(); }
   else if (d.key) {
     if (!E.touched) { E.touched = true; E.order = []; }
     const i = E.order.indexOf(d.key); if (i < 0) E.order.push(d.key); else E.order.splice(i, 1);
     if (!E.order.length) E.touched = false;
-    // Resimleri yeniden çizmeden yalnız numaraları güncelle.
-    const cv = new Map([...$('#e-body').querySelectorAll('.e-piece')].map((x) => [x.dataset.key, x.querySelector('canvas')]));
     drawEdit();
-    $('#e-body').querySelectorAll('.e-piece').forEach((x) => { const o = cv.get(x.dataset.key), n = x.querySelector('canvas'); if (o && o.dataset.ok) { E.io.unobserve(n); n.replaceWith(o); } });
   } else if ('clear' in d) { E.touched = false; E.order = []; drawEdit(); }
   else if ('book' in d) {
     // Ortadan zımbalı kitapçık: her yüzde [son, ilk], sonra [ikinci, sondan ikinci]…
@@ -911,14 +921,21 @@ $('#v-edit').addEventListener('click', (e) => {
   }
 });
 $('#e-back').onclick = back;
-function finishEdit(o) { back(); setView({ o }).then(() => scrollToPage(1, false)); }
-$('#e-reset').onclick = () => { finishEdit(null); toast('PDF\'in kendi sırası'); };
+// Şu anki okuma sırası: numara verilenler, sonra kalanlar.
+function ordered() {
+  const all = allPieces(); if (!E.touched) return all;
+  const by = Object.fromEntries(all.map((u) => [keyOf(u), u])), seen = new Set(E.order);
+  return [...E.order.map((k) => by[k]), ...all.filter((u) => !seen.has(keyOf(u)))];
+}
+function finishEdit(ch) { back(); setView(ch).then(() => scrollToPage(1, false)); }
+$('#e-reset').onclick = () => { finishEdit({ o: null, j: [], m: V.view.m === 3 ? 1 : V.view.m }); toast('PDF\'in kendi düzeni'); };
 $('#e-save').onclick = () => {
-  const all = allPieces(), by = Object.fromEntries(all.map((u) => [keyOf(u), u]));
-  const seen = new Set(E.touched ? E.order : []);
-  const out = [...(E.touched ? E.order.map((k) => by[k]) : []), ...all.filter((u) => !seen.has(keyOf(u)))];
+  const out = ordered(), last = keyOf(out.at(-1)), j = [...E.join].filter((k) => k !== last);
   const plain = out.length === V.doc.numPages && out.every((u, i) => u.p === i + 1);
-  finishEdit(plain ? null : out.map((u) => [u.p, u.a, u.b]));
+  // Birleştirme seçimi değiştiyse "Seçtiklerim" görünümüne geç.
+  const changed = [...j].sort().join() !== [...V.view.j].sort().join();
+  const m = j.length ? (changed ? 3 : V.view.m) : V.view.m === 3 ? 1 : V.view.m;
+  finishEdit({ o: plain ? null : out.map((u) => [u.p, u.a, u.b]), j, m });
   toast('Sayfa düzeni kaydedildi');
 };
 // Kesme çizgisi: sürükle = kaydır, dokun = kaldır.

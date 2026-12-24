@@ -3,7 +3,7 @@
 // 2) PDF.js ve yazı tipleri (CDN): bir kere indir, sonra önbellekten.
 // 3) "offline/<id>": cihaza indirilen PDF'leri cihaz depolamasından verir (parça parça okuma dahil).
 
-const SHELL = 'bgr-shell-v3';
+const SHELL = 'bgr-shell-v4';
 const DL = 'bgr-pdf-v1';
 const LIB = 'bgr-lib-v1';
 
